@@ -69,8 +69,8 @@ It adopts a **Central Local Mod Repository + Symlink/Junction Installation** wor
 
 1. Clone or download this repository:
    ```bash
-   git clone https://github.com/<your-username>/<your-repo>.git
-   cd <your-repo>
+   git clone https://github.com/Noire-Black-Heart/CBN_mod_updater.git
+   cd CBN_mod_updater
    ```
 2. Launch the GUI:
    - **Windows:** Double-click `启动Mod更新工具.bat`, or run:
@@ -169,8 +169,8 @@ It adopts a **Central Local Mod Repository + Symlink/Junction Installation** wor
 
 1. 克隆或下载本仓库到本地任意目录：
    ```bash
-   git clone https://github.com/<your-username>/<your-repo>.git
-   cd <your-repo>
+   git clone https://github.com/Noire-Black-Heart/CBN_mod_updater.git
+   cd CBN_mod_updater
    ```
 2. 启动工具：
    - **Windows 推荐：** 直接双击 `启动Mod更新工具.bat`（静默启动无黑框），或在终端运行：
