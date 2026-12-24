@@ -1,0 +1,16 @@
+# 用户本地配置与状态（含个人路径）
+config.json
+registry_state.json
+bn_registry_cache.json
+
+# 缓存、临时解压与自动备份目录
+_cache/
+_tmp/
+_backups/
+
+# Python 字节码缓存
+__pycache__/
+*.py[cod]
+*.pyo
+.DS_Store
+Thumbs.db
