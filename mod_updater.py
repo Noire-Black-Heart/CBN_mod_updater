@@ -373,6 +373,7 @@ def launch_gui() -> None:
             self.bn_tree.bind("<Button-1>", self._on_bn_tree_click)
             self.bn_tree.bind("<space>", self._on_bn_tree_space)
             self.bn_tree.bind("<<TreeviewSelect>>", self._on_bn_tree_select)
+            self._bind_tree_context_menu(self.bn_tree, self._ctx_resolve_bn)
             paned.add(tree_frame, weight=3)
 
             nb = ttk.Notebook(paned)
@@ -486,6 +487,7 @@ def launch_gui() -> None:
             self.local_tree.bind("<Button-1>", self._on_local_tree_click)
             self.local_tree.bind("<space>", self._on_local_tree_space)
             self.local_tree.bind("<<TreeviewSelect>>", self._on_local_tree_select)
+            self._bind_tree_context_menu(self.local_tree, self._ctx_resolve_local)
             paned.add(tree_frame, weight=3)
 
             nb = ttk.Notebook(paned)
@@ -602,6 +604,7 @@ def launch_gui() -> None:
             self.git_tree.bind("<Button-1>", self._on_git_tree_click)
             self.git_tree.bind("<space>", self._on_git_tree_space)
             self.git_tree.bind("<<TreeviewSelect>>", self._on_git_tree_select)
+            self._bind_tree_context_menu(self.git_tree, self._ctx_resolve_git)
             paned.add(tree_frame, weight=3)
 
             nb = ttk.Notebook(paned)
@@ -713,6 +716,7 @@ def launch_gui() -> None:
             self.mp_tree.bind("<Button-1>", self._on_mp_tree_click)
             self.mp_tree.bind("<space>", self._on_mp_tree_space)
             self.mp_tree.bind("<<TreeviewSelect>>", self._on_mp_tree_select)
+            self._bind_tree_context_menu(self.mp_tree, self._ctx_resolve_mp)
             paned.add(tree_frame, weight=3)
 
             nb = ttk.Notebook(paned)
@@ -830,6 +834,7 @@ def launch_gui() -> None:
             self.builtin_tree.bind("<Button-1>", self._on_builtin_tree_click)
             self.builtin_tree.bind("<space>", self._on_builtin_tree_space)
             self.builtin_tree.bind("<<TreeviewSelect>>", self._on_builtin_tree_select)
+            self._bind_tree_context_menu(self.builtin_tree, self._ctx_resolve_builtin)
             paned.add(tree_frame, weight=3)
 
             nb = ttk.Notebook(paned)
@@ -953,6 +958,180 @@ def launch_gui() -> None:
             ttk.Label(btn_bar, text=tr("set_cfg_note"), foreground="#666666").pack(side=tk.LEFT)
 
         # ==================== Common Helpers ====================
+
+        def _bind_tree_context_menu(self, tree: ttk.Treeview, resolver) -> None:
+            handler = lambda e, t=tree, r=resolver: self._show_tree_context_menu(e, t, r)
+            tree.bind("<Button-3>", handler)
+            if sys.platform == "darwin":
+                tree.bind("<Button-2>", handler)
+                tree.bind("<Control-Button-1>", handler)
+
+        def _first_existing_path(self, *paths: Optional[str]) -> str:
+            for p in paths:
+                if p and os.path.exists(p):
+                    return p
+            return ""
+
+        def _resolve_bn_reg_for_mod_id(
+            self, mod_id: str, registry_id: Optional[str] = None
+        ) -> Optional[core.BNRegistryMod]:
+            if registry_id:
+                it = self.bn_by_id.get(registry_id)
+                if it:
+                    return it.reg
+                for r in self.reg_mods:
+                    if r.reg_id == registry_id:
+                        return r
+            nk = core.normalize_id_key(mod_id)
+            if not nk:
+                return None
+            for it in self.bn_items:
+                if core.normalize_id_key(it.reg.reg_id) == nk:
+                    return it.reg
+                if it.repo_entry and core.normalize_id_key(it.repo_entry.mod_id) == nk:
+                    return it.reg
+                if it.userdata_entry and core.normalize_id_key(it.userdata_entry.mod_id) == nk:
+                    return it.reg
+                for ge in it.repo_git_entries:
+                    if core.normalize_id_key(ge.mod_id) == nk:
+                        return it.reg
+            for r in self.reg_mods:
+                if core.normalize_id_key(r.reg_id) == nk:
+                    return r
+            return None
+
+        def _resolve_git_web_url_for_entry(self, entry: Optional[core.ModEntry]) -> str:
+            if not entry:
+                return ""
+            if entry.git_root:
+                g = self.git_by_path.get(core.norm_path(entry.git_root))
+                if g:
+                    url = core.extract_github_url(g.web_url, g.remote_url)
+                    if url:
+                        return url
+            target = entry.resolved_path or entry.path
+            if target:
+                for g in self.git_items:
+                    if core.is_subpath(target, g.path):
+                        url = core.extract_github_url(g.web_url, g.remote_url)
+                        if url:
+                            return url
+            return ""
+
+        def _ctx_resolve_bn(self, iid: str) -> Tuple[str, str, str]:
+            it = self.bn_by_id.get(iid)
+            if not it:
+                return "", "", ""
+            mod_site_url = core.get_bn_mod_page_url(it.reg.reg_id)
+            github_url = core.extract_github_url(it.reg.homepage, it.reg.download_url)
+            if not github_url:
+                for ge in it.repo_git_entries:
+                    github_url = self._resolve_git_web_url_for_entry(ge)
+                    if github_url:
+                        break
+            local_path = self._first_existing_path(
+                it.repo_entry.path if it.repo_entry else None,
+                it.repo_git_entries[0].path if it.repo_git_entries else None,
+                it.userdata_entry.path if it.userdata_entry else None,
+                it.stock_entry.path if it.stock_entry else None,
+            )
+            return mod_site_url, github_url, local_path
+
+        def _ctx_resolve_local(self, iid: str) -> Tuple[str, str, str]:
+            it = self.local_by_uid.get(iid)
+            if not it:
+                return "", "", ""
+            reg = self._resolve_bn_reg_for_mod_id(it.mod_id, it.registry_id)
+            mod_site_url = core.get_bn_mod_page_url(reg.reg_id) if reg else ""
+            github_url = (
+                self._resolve_git_web_url_for_entry(it.repo_entry)
+                or self._resolve_git_web_url_for_entry(it.userdata_entry)
+                or (core.extract_github_url(reg.homepage, reg.download_url) if reg else "")
+            )
+            local_path = self._first_existing_path(
+                it.repo_entry.path if it.repo_entry else None,
+                it.userdata_entry.path if it.userdata_entry else None,
+            )
+            return mod_site_url, github_url, local_path
+
+        def _ctx_resolve_git(self, iid: str) -> Tuple[str, str, str]:
+            it = self.git_by_path.get(iid)
+            if not it:
+                return "", "", ""
+            mod_site_url = ""
+            if len(it.mods_in_repo) == 1:
+                reg = self._resolve_bn_reg_for_mod_id(it.mods_in_repo[0].mod_id)
+                if reg:
+                    mod_site_url = core.get_bn_mod_page_url(reg.reg_id)
+            github_url = core.extract_github_url(it.web_url, it.remote_url)
+            local_path = self._first_existing_path(it.path)
+            return mod_site_url, github_url, local_path
+
+        def _ctx_resolve_mp(self, iid: str) -> Tuple[str, str, str]:
+            it = self.mp_by_id.get(iid)
+            if not it:
+                return "", "", ""
+            reg = self._resolve_bn_reg_for_mod_id(it.mod_id)
+            mod_site_url = core.get_bn_mod_page_url(reg.reg_id) if reg else ""
+            github_url = ""
+            for ge in it.repo_git_entries:
+                github_url = self._resolve_git_web_url_for_entry(ge)
+                if github_url:
+                    break
+            if not github_url and reg:
+                github_url = core.extract_github_url(reg.homepage, reg.download_url)
+            local_path = self._first_existing_path(
+                it.modpack.path if it.modpack else None,
+                it.repo_entry.path if it.repo_entry else None,
+                it.userdata_entry.path if it.userdata_entry else None,
+            )
+            return mod_site_url, github_url, local_path
+
+        def _ctx_resolve_builtin(self, iid: str) -> Tuple[str, str, str]:
+            it = self.builtin_by_uid.get(iid)
+            if not it:
+                return "", "", ""
+            reg = self._resolve_bn_reg_for_mod_id(it.mod_id)
+            mod_site_url = core.get_bn_mod_page_url(reg.reg_id) if reg else ""
+            github_url = (
+                self._resolve_git_web_url_for_entry(it.external)
+                or (core.extract_github_url(reg.homepage, reg.download_url) if reg else "")
+            )
+            local_path = self._first_existing_path(
+                it.external.path if it.external else None,
+                it.stock.path if it.stock else None,
+            )
+            return mod_site_url, github_url, local_path
+
+        def _show_tree_context_menu(self, event, tree: ttk.Treeview, resolver) -> None:
+            iid = tree.identify_row(event.y)
+            if not iid:
+                return
+            tree.selection_set(iid)
+            tree.focus(iid)
+
+            mod_site_url, github_url, local_path = resolver(iid)
+            menu = tk.Menu(self, tearoff=0)
+            menu.add_command(
+                label=tr("ctx_open_bn_page"),
+                state="normal" if mod_site_url else "disabled",
+                command=lambda u=mod_site_url: core.open_url(u),
+            )
+            menu.add_command(
+                label=tr("ctx_open_github"),
+                state="normal" if github_url else "disabled",
+                command=lambda u=github_url: core.open_url(u),
+            )
+            menu.add_separator()
+            menu.add_command(
+                label=tr("ctx_open_explorer"),
+                state="normal" if local_path else "disabled",
+                command=lambda p=local_path: core.open_in_explorer(p),
+            )
+            try:
+                menu.tk_popup(event.x_root, event.y_root)
+            finally:
+                menu.grab_release()
 
         def _update_heading_arrows(self, tree: ttk.Treeview, headings: Dict[str, str], active_col: str, rev: bool) -> None:
             arrow = " ▼" if rev else " ▲"

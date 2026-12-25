@@ -511,6 +511,43 @@ def open_url(url: str) -> None:
     webbrowser.open(url)
 
 
+def get_bn_mod_page_url(reg_id: str) -> str:
+    rid = (reg_id or "").strip()
+    if not rid:
+        return ""
+    return f"{BN_MODS_WEB_URL.rstrip('/')}/{rid}/"
+
+
+def extract_github_url(*candidates: str) -> str:
+    """
+    从一组候选 URL（homepage / download_url / remote_url 等）中提取可浏览的 GitHub 网页地址。
+    - 若原链接已是 GitHub 浏览页面（如仓库主页或 /tree/... 子目录），直接保留；
+    - 若是压缩包下载链接（/archive/、/releases/download/、.zip 等）或 git@ 远程地址，规范化为仓库主页；
+    - 无 GitHub 链接时返回空字符串。
+    """
+    for raw in candidates:
+        s = (raw or "").strip()
+        if not s:
+            continue
+        if s.startswith("git@github.com:"):
+            s = "https://github.com/" + s[len("git@github.com:"):]
+        m = re.match(r"^https?://(?:www\.)?github\.com/([^/\s]+)/([^/\s?#]+)(.*)$", s, re.I)
+        if not m:
+            continue
+        owner, repo, rest = m.group(1), m.group(2), (m.group(3) or "")
+        repo_clean = repo[:-4] if repo.lower().endswith(".git") else repo
+        rest_low = rest.lower()
+        is_download = (
+            "/archive/" in rest_low
+            or "/releases/download/" in rest_low
+            or rest_low.endswith((".zip", ".tar.gz", ".tgz", ".7z", ".git"))
+        )
+        if rest and not is_download and not repo.lower().endswith(".git"):
+            return s
+        return f"https://github.com/{owner}/{repo_clean}"
+    return ""
+
+
 def format_diff_lines(title: str, d: Optional[DiffResult], max_show: int = 40) -> List[str]:
     if d is None:
         return []

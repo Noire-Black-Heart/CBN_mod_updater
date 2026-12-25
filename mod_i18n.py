@@ -492,6 +492,11 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "err_git_not_found": "系统未检测到 git 命令，请确认已安装 Git 并加入 PATH。",
         "err_repo_exists": "本地 Mod 仓库中已存在同名目录：{path}",
         "err_git_clone_fail": "git clone 失败：{msg}",
+
+        # 列表右键菜单
+        "ctx_open_bn_page": "🌐 打开 Mod 站页面",
+        "ctx_open_github": "🐙 打开 GitHub 页面",
+        "ctx_open_explorer": "📂 在文件浏览器中打开",
     },
     "en": {
         # App & Top bar
@@ -914,5 +919,10 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "err_git_not_found": "Git executable not found. Please install Git and ensure it is in PATH.",
         "err_repo_exists": "A folder with the same name already exists in Local Mod Repo: {path}",
         "err_git_clone_fail": "git clone failed: {msg}",
+
+        # Treeview context menu
+        "ctx_open_bn_page": "🌐 Open BN Mod Page",
+        "ctx_open_github": "🐙 Open GitHub Page",
+        "ctx_open_explorer": "📂 Open in File Explorer",
     },
 }
