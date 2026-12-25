@@ -14,7 +14,7 @@ import os
 import sys
 import threading
 from collections import defaultdict
-from typing import Dict, List, Optional, Set
+from typing import Dict, List, Optional, Set, Tuple
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 if APP_DIR not in sys.path:
@@ -616,6 +616,8 @@ def launch_gui() -> None:
             self.btn_git_open_web.pack(side=tk.LEFT, padx=(0, 6))
             self.btn_git_open_dir = ttk.Button(d_bar, text=tr("git_btn_open_dir"), state="disabled", command=self._open_git_dir)
             self.btn_git_open_dir.pack(side=tk.LEFT, padx=(0, 6))
+            self.btn_git_exclude = ttk.Button(d_bar, text=tr("git_btn_exclude"), state="disabled", command=self._on_git_exclude_clicked)
+            self.btn_git_exclude.pack(side=tk.LEFT, padx=(0, 6))
 
             self.txt_git_detail = tk.Text(d_tab, height=8, wrap=tk.WORD, font=("Consolas", 9), state="disabled", bg="#FAFAFA", relief="solid", borderwidth=1)
             dsb = ttk.Scrollbar(d_tab, orient="vertical", command=self.txt_git_detail.yview)
@@ -913,7 +915,13 @@ def launch_gui() -> None:
             ttk.Button(core_frame, text=tr("btn_browse"), width=11, command=lambda: self._browse_dir(self.var_modpack, tr("set_dlg_mp"))).grid(row=6, column=2, pady=4)
             ttk.Button(core_frame, text=tr("btn_clear"), width=6, command=lambda: self._clear_dir(self.var_modpack)).grid(row=6, column=3, padx=(4, 0), pady=4)
             ttk.Button(core_frame, text=tr("btn_open"), width=6, command=lambda: self._open_path_if_exists(self.var_modpack.get())).grid(row=6, column=4, padx=(4, 0), pady=4)
-            ttk.Label(core_frame, text=tr("set_desc_mp"), foreground="#666666").grid(row=7, column=1, columnspan=4, sticky="w", padx=(4, 0), pady=(0, 2))
+            ttk.Label(core_frame, text=tr("set_desc_mp"), foreground="#666666").grid(row=7, column=1, columnspan=4, sticky="w", padx=(4, 0), pady=(0, 6))
+
+            ttk.Label(core_frame, text=tr("set_lbl_excluded"), width=lbl_w, anchor="e").grid(row=8, column=0, sticky="e", pady=4)
+            self.lbl_excluded_preview = ttk.Label(core_frame, text="", foreground="#666666")
+            self.lbl_excluded_preview.grid(row=8, column=1, sticky="w", padx=(4, 6), pady=4)
+            self.btn_manage_excluded = ttk.Button(core_frame, text=tr("set_btn_excluded"), command=self._open_global_exclude_dialog)
+            self.btn_manage_excluded.grid(row=8, column=2, columnspan=3, sticky="e", pady=4)
 
             # 2. Backup, Cache, Proxy & Language
             misc_frame = ttk.LabelFrame(container, text=tr("set_frame_misc"), padding=(12, 10))
@@ -1128,6 +1136,27 @@ def launch_gui() -> None:
                 state="normal" if local_path else "disabled",
                 command=lambda p=local_path: core.open_in_explorer(p),
             )
+            if tree is self.git_tree:
+                git_item = self.git_by_path.get(iid)
+                if git_item:
+                    menu.add_separator()
+                    menu.add_command(
+                        label=tr("ctx_git_exclude"),
+                        state="disabled" if self._busy else "normal",
+                        command=lambda r=git_item: self._open_git_exclude_dialog(r),
+                    )
+            elif tree is self.local_tree:
+                local_item = self.local_by_uid.get(iid)
+                repo_dir = self.var_repo.get().strip()
+                if local_item and local_item.repo_entry and repo_dir:
+                    parent_rel = core.get_parent_repo_relpath_if_nested(local_item.repo_entry.path, repo_dir)
+                    if parent_rel:
+                        menu.add_separator()
+                        menu.add_command(
+                            label=tr("ctx_exclude_parent", folder=parent_rel),
+                            state="disabled" if self._busy else "normal",
+                            command=lambda rel=parent_rel: self._confirm_and_exclude_relpath(rel),
+                        )
             try:
                 menu.tk_popup(event.x_root, event.y_root)
             finally:
@@ -1190,6 +1219,20 @@ def launch_gui() -> None:
             self.lbl_backup_preview.configure(text=tr("set_prev_backup", path=core.resolve_backup_dir(tmp_cfg)))
             self.lbl_cache_preview.configure(text=tr("set_prev_cache", path=core.resolve_cache_dir(tmp_cfg)))
 
+            if hasattr(self, "lbl_excluded_preview"):
+                excl = core.dedupe_excluded_entries(
+                    self.cfg.get("excluded_repo_dirs", []),
+                    repo_dir=self.var_repo.get().strip(),
+                )
+                if not excl:
+                    self.lbl_excluded_preview.configure(text=tr("set_excl_none"), foreground="#666666")
+                else:
+                    preview = ", ".join(excl[:3]) + (f" ... (+{len(excl) - 3})" if len(excl) > 3 else "")
+                    self.lbl_excluded_preview.configure(
+                        text=tr("set_excl_summary", count=len(excl), preview=preview),
+                        foreground="#1565C0",
+                    )
+
         def _update_top_summary(self) -> None:
             repo_ok = bool(self.var_repo.get().strip() and os.path.isdir(self.var_repo.get().strip()))
             ud_ok = bool(self.var_userdata.get().strip() and os.path.isdir(self.var_userdata.get().strip()))
@@ -1218,6 +1261,10 @@ def launch_gui() -> None:
             self.cfg["update_mod_repo"] = self.var_opt_repo.get()
             self.cfg["update_userdata_copies"] = self.var_opt_ud.get()
             self.cfg["create_backup"] = self.var_opt_backup.get()
+            self.cfg["excluded_repo_dirs"] = core.dedupe_excluded_entries(
+                self.cfg.get("excluded_repo_dirs", []),
+                repo_dir=self.cfg["mod_repo_dir"],
+            )
             core.save_config(self.cfg)
 
         def _on_save_settings_and_scan(self) -> None:
@@ -1270,7 +1317,7 @@ def launch_gui() -> None:
                 self.btn_git_clone, self.btn_git_pull_all, self.btn_git_pull_sel,
                 self.btn_git_check, self.btn_git_delete,
                 self.btn_execute_mp, self.btn_cleanup,
-                self.btn_save_and_scan, self.btn_clear_cache,
+                self.btn_save_and_scan, self.btn_clear_cache, self.btn_manage_excluded,
             ):
                 btn.configure(state=st)
             if hasattr(self, "cmb_lang"):
@@ -1310,12 +1357,14 @@ def launch_gui() -> None:
             mp, mr, ud, st = resolved
             self._skipped_dirs = skipped
             self._set_busy(True, tr("prog_scanning_local"))
+            excluded_dirs = list(self.cfg.get("excluded_repo_dirs", []))
 
             def worker() -> None:
                 try:
                     snap = core.scan_workspace(
                         mp, mr, ud, st,
                         progress_cb=lambda m: self.after(0, lambda t=m: self.lbl_status.configure(text=t)),
+                        excluded_repo_dirs=excluded_dirs,
                     )
                     git_infos = core.inspect_git_repos(snap, self.git_behind_map)
                     self.after(0, lambda: self._on_scan_done(snap, git_infos, on_done))
@@ -2050,7 +2099,10 @@ def launch_gui() -> None:
                 np = core.norm_path(it.path)
                 chk = "☑" if np in self.git_checked_paths else "☐"
                 commit_txt = f"{it.commit_hash} ({it.commit_date})" if it.commit_hash != "-" else "-"
-                mods_txt = tr("git_mods_cnt", count=len(it.mods_in_repo)) if it.mods_in_repo else tr("git_mods_none")
+                if it.excluded_subdirs:
+                    mods_txt = tr("git_mods_cnt_excl", count=len(it.mods_in_repo), excl=len(it.excluded_subdirs))
+                else:
+                    mods_txt = tr("git_mods_cnt", count=len(it.mods_in_repo)) if it.mods_in_repo else tr("git_mods_none")
                 inst_txt = tr("git_mods_cnt", count=len(it.installed_mods)) if it.installed_mods else "0"
                 self.git_tree.insert(
                     "", tk.END, iid=np,
@@ -2115,9 +2167,11 @@ def launch_gui() -> None:
             if not it:
                 self.btn_git_open_web.configure(state="disabled")
                 self.btn_git_open_dir.configure(state="disabled")
+                self.btn_git_exclude.configure(state="disabled")
                 return
             self.btn_git_open_web.configure(state="normal" if it.web_url else "disabled")
             self.btn_git_open_dir.configure(state="normal")
+            self.btn_git_exclude.configure(state="normal")
 
             en = (i18n.get_language() == "en")
             lines = [
@@ -2128,6 +2182,8 @@ def launch_gui() -> None:
                 f"{'Commit' if en else '最新提交'} : {it.commit_hash} ({it.commit_date}) {it.commit_subject}",
                 f"{'Mods' if en else 'Mod 统计'} : {len(it.mods_in_repo)} total, {len(it.installed_mods)} linked" if en else f"Mod 统计 : 仓库共包含 {len(it.mods_in_repo)} 个 Mod，其中 {len(it.installed_mods)} 个已软连进游戏",
             ]
+            if it.excluded_subdirs:
+                lines.append(f"{tr('git_detail_excluded')} : {', '.join(it.excluded_subdirs)}")
             if it.installed_mods:
                 lines.append("")
                 lines.append("--- Linked Sub-Mods Active in Game ---" if en else "--- 游戏中正在使用的本仓库子 Mod ---")
@@ -2149,6 +2205,229 @@ def launch_gui() -> None:
             it = self._get_selected_git()
             if it:
                 core.open_in_explorer(it.path)
+
+        def _on_git_exclude_clicked(self) -> None:
+            if self._busy:
+                return
+            it = self._get_selected_git()
+            if it:
+                self._open_git_exclude_dialog(it)
+
+        def _confirm_and_exclude_relpath(self, rel_path: str) -> None:
+            if self._busy:
+                return
+            repo_dir = self.var_repo.get().strip()
+            normed = core.normalize_excluded_entry(rel_path, repo_dir=repo_dir)
+            if not normed:
+                return
+            if not messagebox.askyesno(tr("excl_confirm_title"), tr("excl_confirm_msg", folder=normed)):
+                return
+            cur = list(self.cfg.get("excluded_repo_dirs", []))
+            cur.append(normed)
+            self.cfg["excluded_repo_dirs"] = core.dedupe_excluded_entries(cur, repo_dir=repo_dir)
+            self._save_current_config()
+            self._update_settings_previews()
+            self.start_scan()
+
+        def _center_dialog(self, dlg: tk.Toplevel, w: int, h: int) -> None:
+            self.update_idletasks()
+            x = self.winfo_rootx() + max((self.winfo_width() - w) // 2, 20)
+            y = self.winfo_rooty() + max((self.winfo_height() - h) // 2, 20)
+            dlg.geometry(f"{w}x{h}+{x}+{y}")
+
+        def _open_git_exclude_dialog(self, repo: core.GitRepoInfo) -> None:
+            if self._busy:
+                return
+            repo_dir = self.var_repo.get().strip()
+            if not repo_dir or not os.path.isdir(repo_dir) or not os.path.isdir(repo.path):
+                messagebox.showerror(tr("dlg_dir_invalid"), tr("err_repo_invalid"))
+                return
+
+            subdirs = core.list_subdirs_with_mod_counts(repo.path)
+            existing_all = core.dedupe_excluded_entries(self.cfg.get("excluded_repo_dirs", []), repo_dir=repo_dir)
+            existing_in_repo_map: Dict[str, str] = {}
+            other_entries: List[str] = []
+            for entry in existing_all:
+                abs_p = os.path.abspath(os.path.join(repo_dir, entry.replace("/", os.sep)))
+                if core.is_subpath(abs_p, repo.path) and core.norm_path(abs_p) != core.norm_path(repo.path):
+                    existing_in_repo_map[core.norm_path(abs_p)] = entry
+                else:
+                    other_entries.append(entry)
+
+            dlg = tk.Toplevel(self)
+            dlg.title(tr("excl_repo_dlg_title", name=repo.name))
+            dlg.transient(self)
+            dlg.grab_set()
+            dlg.minsize(480, 340)
+            self._center_dialog(dlg, 560, 420)
+
+            body = ttk.Frame(dlg, padding=12)
+            body.pack(fill=tk.BOTH, expand=True)
+
+            ttk.Label(body, text=tr("excl_repo_dlg_hint"), wraplength=520, justify="left").pack(anchor="w", pady=(0, 8))
+
+            list_outer = ttk.Frame(body)
+            list_outer.pack(fill=tk.BOTH, expand=True)
+
+            canvas = tk.Canvas(list_outer, highlightthickness=1, highlightbackground="#CCCCCC", bg="#FAFAFA")
+            vsb = ttk.Scrollbar(list_outer, orient="vertical", command=canvas.yview)
+            inner = ttk.Frame(canvas, padding=8)
+            inner_id = canvas.create_window((0, 0), window=inner, anchor="nw")
+            canvas.configure(yscrollcommand=vsb.set)
+            canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+            vsb.pack(side=tk.RIGHT, fill=tk.Y)
+
+            inner.bind("<Configure>", lambda _e: canvas.configure(scrollregion=canvas.bbox("all")))
+            canvas.bind("<Configure>", lambda e: canvas.itemconfigure(inner_id, width=e.width))
+
+            check_vars: Dict[str, tk.BooleanVar] = {}  # repo_rel_path -> BooleanVar
+            direct_abs_keys: Set[str] = set()
+
+            if subdirs:
+                for sub_name, sub_abs, mod_cnt in subdirs:
+                    rel_to_modrepo = core.normalize_excluded_entry(sub_abs, repo_dir=repo_dir)
+                    if not rel_to_modrepo:
+                        continue
+                    nk = core.norm_path(sub_abs)
+                    direct_abs_keys.add(nk)
+                    var = tk.BooleanVar(value=(nk in existing_in_repo_map))
+                    check_vars[rel_to_modrepo] = var
+                    lbl = f"{sub_name}   {tr('excl_repo_dlg_mod_cnt', count=mod_cnt)}"
+                    ttk.Checkbutton(inner, text=lbl, variable=var).pack(anchor="w", pady=2)
+            else:
+                ttk.Label(inner, text=tr("excl_repo_dlg_empty"), foreground="#666666", wraplength=480).pack(anchor="w", pady=4)
+
+            extra_container = ttk.Frame(inner)
+            extra_header_shown = [False]
+
+            def add_extra_row(rel_to_modrepo: str, checked: bool = True) -> None:
+                if rel_to_modrepo in check_vars:
+                    check_vars[rel_to_modrepo].set(checked)
+                    return
+                if not extra_header_shown[0]:
+                    ttk.Separator(inner, orient="horizontal").pack(fill=tk.X, pady=(8, 6))
+                    ttk.Label(inner, text=tr("excl_repo_dlg_extra"), foreground="#555555").pack(anchor="w", pady=(0, 4))
+                    extra_container.pack(fill=tk.X, anchor="w")
+                    extra_header_shown[0] = True
+                var = tk.BooleanVar(value=checked)
+                check_vars[rel_to_modrepo] = var
+                abs_p = os.path.abspath(os.path.join(repo_dir, rel_to_modrepo.replace("/", os.sep)))
+                disp = os.path.relpath(abs_p, repo.path).replace("\\", "/") if core.is_subpath(abs_p, repo.path) else rel_to_modrepo
+                ttk.Checkbutton(extra_container, text=disp, variable=var).pack(anchor="w", pady=2)
+
+            for nk, entry in existing_in_repo_map.items():
+                if nk not in direct_abs_keys:
+                    add_extra_row(entry, checked=True)
+
+            def on_browse_subdir() -> None:
+                chosen = filedialog.askdirectory(title=tr("excl_browse_title"), initialdir=repo.path, parent=dlg)
+                if not chosen:
+                    return
+                if not core.is_subpath(chosen, repo.path) or core.norm_path(chosen) == core.norm_path(repo.path):
+                    messagebox.showwarning(tr("dlg_tip"), tr("excl_err_outside_repo"), parent=dlg)
+                    return
+                rel_to_modrepo = core.normalize_excluded_entry(chosen, repo_dir=repo_dir)
+                if not rel_to_modrepo:
+                    messagebox.showwarning(tr("dlg_tip"), tr("excl_err_outside_repo"), parent=dlg)
+                    return
+                add_extra_row(rel_to_modrepo, checked=True)
+
+            def on_save() -> None:
+                chosen_for_repo = [rel for rel, var in check_vars.items() if var.get()]
+                merged = core.dedupe_excluded_entries(other_entries + chosen_for_repo, repo_dir=repo_dir)
+                self.cfg["excluded_repo_dirs"] = merged
+                self._save_current_config()
+                self._update_settings_previews()
+                dlg.destroy()
+                self.start_scan()
+
+            btn_bar = ttk.Frame(body)
+            btn_bar.pack(fill=tk.X, pady=(10, 0))
+            ttk.Button(btn_bar, text=tr("excl_repo_dlg_browse"), command=on_browse_subdir).pack(side=tk.LEFT)
+            ttk.Button(btn_bar, text=tr("excl_dlg_save"), style="Accent.TButton", command=on_save).pack(side=tk.RIGHT, padx=(6, 0))
+            ttk.Button(btn_bar, text=tr("excl_dlg_cancel"), command=dlg.destroy).pack(side=tk.RIGHT)
+
+        def _open_global_exclude_dialog(self) -> None:
+            if self._busy:
+                return
+            repo_dir = self.var_repo.get().strip()
+            if not repo_dir or not os.path.isdir(repo_dir):
+                messagebox.showerror(tr("dlg_dir_invalid"), tr("err_repo_invalid"))
+                return
+
+            entries: List[str] = core.dedupe_excluded_entries(
+                self.cfg.get("excluded_repo_dirs", []),
+                repo_dir=repo_dir,
+            )
+
+            dlg = tk.Toplevel(self)
+            dlg.title(tr("excl_global_dlg_title"))
+            dlg.transient(self)
+            dlg.grab_set()
+            dlg.minsize(520, 340)
+            self._center_dialog(dlg, 600, 400)
+
+            body = ttk.Frame(dlg, padding=12)
+            body.pack(fill=tk.BOTH, expand=True)
+
+            ttk.Label(body, text=tr("excl_global_dlg_hint"), wraplength=560, justify="left").pack(anchor="w", pady=(0, 8))
+
+            lb_frame = ttk.Frame(body)
+            lb_frame.pack(fill=tk.BOTH, expand=True)
+            lb = tk.Listbox(lb_frame, selectmode=tk.EXTENDED, font=("Consolas", 10))
+            vsb = ttk.Scrollbar(lb_frame, orient="vertical", command=lb.yview)
+            lb.configure(yscrollcommand=vsb.set)
+            lb.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+            vsb.pack(side=tk.RIGHT, fill=tk.Y)
+
+            def reload_lb() -> None:
+                lb.delete(0, tk.END)
+                for e in entries:
+                    lb.insert(tk.END, e)
+
+            reload_lb()
+
+            def on_add() -> None:
+                chosen = filedialog.askdirectory(title=tr("excl_browse_title"), initialdir=repo_dir, parent=dlg)
+                if not chosen:
+                    return
+                rel = core.normalize_excluded_entry(chosen, repo_dir=repo_dir)
+                if not rel:
+                    messagebox.showwarning(tr("dlg_tip"), tr("excl_err_outside_modrepo"), parent=dlg)
+                    return
+                entries[:] = core.dedupe_excluded_entries(entries + [rel], repo_dir=repo_dir)
+                reload_lb()
+
+            def on_remove() -> None:
+                sel = list(lb.curselection())
+                if not sel:
+                    return
+                for idx in reversed(sel):
+                    if 0 <= idx < len(entries):
+                        entries.pop(idx)
+                reload_lb()
+
+            def on_clear() -> None:
+                entries.clear()
+                reload_lb()
+
+            def on_save() -> None:
+                self.cfg["excluded_repo_dirs"] = core.dedupe_excluded_entries(entries, repo_dir=repo_dir)
+                self._save_current_config()
+                self._update_settings_previews()
+                dlg.destroy()
+                self.start_scan()
+
+            mid_bar = ttk.Frame(body)
+            mid_bar.pack(fill=tk.X, pady=(8, 0))
+            ttk.Button(mid_bar, text=tr("excl_global_btn_add"), command=on_add).pack(side=tk.LEFT, padx=(0, 6))
+            ttk.Button(mid_bar, text=tr("excl_global_btn_remove"), command=on_remove).pack(side=tk.LEFT, padx=(0, 6))
+            ttk.Button(mid_bar, text=tr("excl_global_btn_clear"), command=on_clear).pack(side=tk.LEFT)
+
+            btn_bar = ttk.Frame(body)
+            btn_bar.pack(fill=tk.X, pady=(12, 0))
+            ttk.Button(btn_bar, text=tr("excl_dlg_save"), style="Accent.TButton", command=on_save).pack(side=tk.RIGHT, padx=(6, 0))
+            ttk.Button(btn_bar, text=tr("excl_dlg_cancel"), command=dlg.destroy).pack(side=tk.RIGHT)
 
         def _on_git_clone_clicked(self) -> None:
             if self._busy:
@@ -2769,9 +3048,11 @@ def run_cli_report(lang: Optional[str] = None) -> None:
         cfg.get("mod_repo_dir", ""),
         cfg.get("userdata_mods_dir", ""),
         stock_dir,
+        excluded_repo_dirs=cfg.get("excluded_repo_dirs", []),
     )
     print(f"=== Workspace ({i18n.get_language()}) ===")
-    print(f"  {tr('top_repo')}: {sum(len(v) for v in snap.repo_by_id.values())} mods ({len(snap.repo_git_roots)} Git repos)")
+    excl_note = f", {len(snap.excluded_repo_dirs)} excluded" if snap.excluded_repo_dirs else ""
+    print(f"  {tr('top_repo')}: {sum(len(v) for v in snap.repo_by_id.values())} mods ({len(snap.repo_git_roots)} Git repos{excl_note})")
     print(f"  {tr('top_install')}: {len(snap.ud_mods)} valid | {len(snap.ud_broken_links)} broken")
     print(f"  {tr('top_game')}: {len(snap.stock_mods)} built-in ({stock_dir or 'unset'}) | {len(snap.builtin_overlaps)} overlaps")
 

@@ -58,6 +58,7 @@ DEFAULT_CONFIG = {
     "update_mod_repo": True,
     "update_userdata_copies": True,
     "create_backup": True,
+    "excluded_repo_dirs": [],
 }
 
 IGNORED_DIRS = {".git", "__pycache__", ".svn", ".hg"}
@@ -389,6 +390,132 @@ def is_subpath(child: str, parent: str) -> bool:
     return nc == np or nc.startswith(np + os.sep)
 
 
+def normalize_excluded_entry(path_or_rel: str, repo_dir: str = "") -> str:
+    """
+    将用户配置或选择的屏蔽子目录规整为相对于 mod_repo_dir 的 POSIX 相对路径（如 'Cata-Rogall-Modpack/DDA'）。
+    若传入路径就是 repo_dir 本身、或不在 repo_dir 内部的绝对路径，则返回空字符串以防误屏蔽整个仓库。
+    """
+    raw = (path_or_rel or "").strip().strip('"')
+    if not raw:
+        return ""
+
+    if os.path.isabs(raw):
+        if repo_dir:
+            if not is_subpath(raw, repo_dir) or norm_path(raw) == norm_path(repo_dir):
+                return ""
+            rel = os.path.relpath(clean_win_prefix(os.path.abspath(raw)), clean_win_prefix(os.path.abspath(repo_dir)))
+        else:
+            return clean_win_prefix(os.path.normpath(raw)).replace("\\", "/")
+    else:
+        rel = raw
+
+    parts = [p for p in rel.replace("\\", "/").split("/") if p and p != "."]
+    if not parts or any(p == ".." for p in parts):
+        return ""
+    return "/".join(parts)
+
+
+def dedupe_excluded_entries(entries: Optional[List[str]], repo_dir: str = "") -> List[str]:
+    if not isinstance(entries, list):
+        return []
+    seen: Set[str] = set()
+    out: List[str] = []
+    for item in entries:
+        if not isinstance(item, str):
+            continue
+        normed = normalize_excluded_entry(item, repo_dir=repo_dir)
+        if not normed:
+            continue
+        key = normed.lower()
+        if key not in seen:
+            seen.add(key)
+            out.append(normed)
+    out.sort(key=natural_sort_key)
+    return out
+
+
+def resolve_excluded_dir_paths(repo_dir: str, excluded_entries: Optional[List[str]]) -> List[str]:
+    """将配置中的屏蔽相对路径解析为规范化的绝对路径列表（用于 os.walk 剪枝）。"""
+    if not repo_dir or not excluded_entries:
+        return []
+    abs_repo = clean_win_prefix(os.path.abspath(repo_dir))
+    resolved: List[str] = []
+    seen: Set[str] = set()
+    for raw in excluded_entries:
+        if not isinstance(raw, str) or not raw.strip():
+            continue
+        s = raw.strip()
+        if os.path.isabs(s):
+            cand = clean_win_prefix(os.path.abspath(s))
+        else:
+            cand = clean_win_prefix(os.path.abspath(os.path.join(abs_repo, s.replace("/", os.sep))))
+        if not is_subpath(cand, abs_repo) or norm_path(cand) == norm_path(abs_repo):
+            continue
+        nk = norm_path(cand)
+        if nk not in seen:
+            seen.add(nk)
+            resolved.append(cand)
+    return resolved
+
+
+def is_path_excluded(path: str, excluded_abs_paths: List[str]) -> bool:
+    if not excluded_abs_paths or not path:
+        return False
+    for ex in excluded_abs_paths:
+        if is_subpath(path, ex):
+            return True
+    return False
+
+
+def list_subdirs_with_mod_counts(base_dir: str) -> List[Tuple[str, str, int]]:
+    """
+    列出指定目录下的直接非隐藏子目录，并统计各自包含的有效 Mod 数量（modinfo.json）。
+    返回: [(subdir_name, abs_path, mod_count), ...]
+    """
+    result: List[Tuple[str, str, int]] = []
+    if not base_dir or not os.path.isdir(base_dir):
+        return result
+
+    try:
+        entries = list(os.scandir(base_dir))
+    except OSError:
+        return result
+
+    for sc in entries:
+        if not sc.is_dir(follow_symlinks=False):
+            continue
+        name = sc.name
+        if name.lower() in IGNORED_DIRS or name.startswith("."):
+            continue
+        cnt = 0
+        for root, dirs, files in os.walk(sc.path, followlinks=False):
+            dirs[:] = [d for d in dirs if d.lower() not in IGNORED_DIRS]
+            if "modinfo.json" in files:
+                if load_modinfo(os.path.join(root, "modinfo.json")) is not None:
+                    cnt += 1
+                dirs.clear()
+        result.append((name, sc.path, cnt))
+
+    result.sort(key=lambda x: natural_sort_key(x[0]))
+    return result
+
+
+def get_parent_repo_relpath_if_nested(mod_path: str, repo_dir: str) -> Optional[str]:
+    """
+    如果 mod_path 位于 mod_repo_dir 的多层子目录中（例如 RepoPack/DDA/SomeMod，相对路径段数 >= 3），
+    返回其直接父目录相对于 mod_repo_dir 的 POSIX 路径（如 'RepoPack/DDA'）；否则返回 None。
+    """
+    if not mod_path or not repo_dir:
+        return None
+    if not is_subpath(mod_path, repo_dir) or norm_path(mod_path) == norm_path(repo_dir):
+        return None
+    rel = os.path.relpath(clean_win_prefix(os.path.abspath(mod_path)), clean_win_prefix(os.path.abspath(repo_dir)))
+    parts = [p for p in rel.replace("\\", "/").split("/") if p and p != "."]
+    if len(parts) < 3:
+        return None
+    return "/".join(parts[:-1])
+
+
 def format_mtime(ts: float) -> str:
     if not ts or ts <= 0:
         return "-"
@@ -707,12 +834,20 @@ def load_config() -> dict:
     # 无缝迁移旧版 stock_mods_dir -> game_dir
     if not (cfg.get("game_dir") or "").strip() and (cfg.get("stock_mods_dir") or "").strip():
         cfg["game_dir"] = resolve_game_dir(cfg["stock_mods_dir"])
+    cfg["excluded_repo_dirs"] = dedupe_excluded_entries(
+        cfg.get("excluded_repo_dirs", []),
+        repo_dir=cfg.get("mod_repo_dir", ""),
+    )
     return cfg
 
 
 def save_config(cfg: dict) -> None:
     p = os.path.join(get_app_dir(), CONFIG_FILENAME)
     clean_cfg = {k: cfg.get(k, v) for k, v in DEFAULT_CONFIG.items()}
+    clean_cfg["excluded_repo_dirs"] = dedupe_excluded_entries(
+        clean_cfg.get("excluded_repo_dirs", []),
+        repo_dir=clean_cfg.get("mod_repo_dir", ""),
+    )
     try:
         with open(p, "w", encoding="utf-8") as f:
             json.dump(clean_cfg, f, ensure_ascii=False, indent=2)
@@ -978,15 +1113,25 @@ def scan_mod_repo_dir(
     repo_dir: str,
     target_ids: Optional[Set[str]] = None,
     progress_cb: Optional[Callable[[str], None]] = None,
+    excluded_dirs: Optional[List[str]] = None,
 ) -> Tuple[Dict[str, List[ModEntry]], List[str]]:
     git_roots = find_git_roots(repo_dir)
     by_id: Dict[str, List[ModEntry]] = defaultdict(list)
     if not repo_dir or not os.path.isdir(repo_dir):
         return by_id, git_roots
 
+    excluded_abs = resolve_excluded_dir_paths(repo_dir, excluded_dirs)
+
     candidates: List[Tuple[str, dict, Optional[str]]] = []
     for root, dirs, files in os.walk(repo_dir, followlinks=False):
-        dirs[:] = [d for d in dirs if d.lower() not in IGNORED_DIRS]
+        if excluded_abs and is_path_excluded(root, excluded_abs):
+            dirs.clear()
+            continue
+        dirs[:] = [
+            d for d in dirs
+            if d.lower() not in IGNORED_DIRS
+            and not (excluded_abs and is_path_excluded(os.path.join(root, d), excluded_abs))
+        ]
         if "modinfo.json" in files:
             info = load_modinfo(os.path.join(root, "modinfo.json"))
             if info:
@@ -1093,6 +1238,7 @@ class WorkspaceSnapshot:
     comparison_stats: Dict[str, int]
     builtin_overlaps: List[BuiltinOverlapItem]
     local_mod_items: List[LocalModItem]
+    excluded_repo_dirs: List[str] = field(default_factory=list)
 
 
 def _match_stock_entry(mod_id: str, stock_mods: Dict[str, ModEntry]) -> Optional[ModEntry]:
@@ -1364,7 +1510,9 @@ def scan_workspace(
     userdata_mods_dir: str,
     stock_mods_dir: str = "",
     progress_cb: Optional[Callable[[str], None]] = None,
+    excluded_repo_dirs: Optional[List[str]] = None,
 ) -> WorkspaceSnapshot:
+    clean_excluded = dedupe_excluded_entries(excluded_repo_dirs or [], repo_dir=mod_repo_dir)
     if progress_cb:
         progress_cb(tr("prog_scan_stock"))
     stock_mods = scan_stock_mods_dir(stock_mods_dir, progress_cb)
@@ -1376,7 +1524,12 @@ def scan_workspace(
 
     if progress_cb:
         progress_cb(tr("prog_scan_repo"))
-    repo_by_id, repo_git_roots = scan_mod_repo_dir(mod_repo_dir, mp_ids, progress_cb)
+    repo_by_id, repo_git_roots = scan_mod_repo_dir(
+        mod_repo_dir,
+        mp_ids,
+        progress_cb,
+        excluded_dirs=clean_excluded,
+    )
 
     if progress_cb:
         progress_cb(tr("prog_scan_ud"))
@@ -1552,6 +1705,7 @@ def scan_workspace(
         comparison_stats=stats,
         builtin_overlaps=builtin_overlaps,
         local_mod_items=local_mod_items,
+        excluded_repo_dirs=clean_excluded,
     )
 
 
@@ -2407,6 +2561,7 @@ class GitRepoInfo:
     behind_count: int = -1   # -1 表示尚未检查远端，0 表示已是最新，>0 表示有 N 个新提交
     mods_in_repo: List[ModEntry] = field(default_factory=list)
     installed_mods: List[ModEntry] = field(default_factory=list)
+    excluded_subdirs: List[str] = field(default_factory=list)
 
     @property
     def status_key(self) -> str:
@@ -2518,10 +2673,18 @@ def inspect_git_repos(
 
     git_ok = is_git_available()
     prev_behind_map = prev_behind_map or {}
+    excluded_abs = resolve_excluded_dir_paths(snapshot.mod_repo_dir, snapshot.excluded_repo_dirs)
     infos: List[GitRepoInfo] = []
 
     for gr in sorted(snapshot.repo_git_roots, key=lambda p: natural_sort_key(os.path.basename(p))):
         np_gr = norm_path(gr)
+        repo_excluded: List[str] = []
+        for ex_abs in excluded_abs:
+            if is_subpath(ex_abs, gr) and norm_path(ex_abs) != np_gr:
+                rel_sub = os.path.relpath(ex_abs, gr).replace("\\", "/")
+                repo_excluded.append(rel_sub)
+        repo_excluded.sort(key=natural_sort_key)
+
         mods_in = [
             e for entries in snapshot.repo_by_id.values() for e in entries
             if e.git_root and norm_path(e.git_root) == np_gr
@@ -2575,6 +2738,7 @@ def inspect_git_repos(
                 behind_count=prev_behind_map.get(np_gr, -1),
                 mods_in_repo=mods_in,
                 installed_mods=inst_in,
+                excluded_subdirs=repo_excluded,
             )
         )
 
